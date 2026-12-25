@@ -1,0 +1,64 @@
+name: Build Dortmun Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Prepare binary assets
+        shell: pwsh
+        run: |
+          # Binary files cannot be pushed through the current tooling, so the
+          # icon files are stored base64-encoded and the Cairo font is fetched
+          # from the official Google Fonts repository.
+          New-Item -ItemType Directory -Force -Path "assets/fonts" | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/google/fonts/raw/main/ofl/cairo/Cairo%5Bslnt%2Cwght%5D.ttf" -OutFile "assets/fonts/Cairo.ttf"
+          [IO.File]::WriteAllBytes("assets/icon/app_icon.png", [Convert]::FromBase64String((Get-Content -Raw "assets/icon/app_icon.png.b64")))
+          [IO.File]::WriteAllBytes("windows/runner/resources/app_icon.ico", [Convert]::FromBase64String((Get-Content -Raw "windows/runner/resources/app_icon.ico.b64")))
+          Get-Item "assets/fonts/Cairo.ttf", "assets/icon/app_icon.png", "windows/runner/resources/app_icon.ico" | Select-Object FullName, Length
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Build Windows release
+        run: flutter build windows --release
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $src = "build/windows/x64/runner/Release"
+          if (-not (Test-Path "$src/dortmun.exe")) { throw "dortmun.exe not found in $src" }
+          Compress-Archive -Path "$src/*" -DestinationPath "dortmun-windows.zip" -Force
+          Get-Item "dortmun-windows.zip" | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dortmun-windows
+          path: dortmun-windows.zip
+          if-no-files-found: error
