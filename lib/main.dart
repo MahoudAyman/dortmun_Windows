@@ -8,8 +8,8 @@ import 'core/excel_export.dart';
 import 'core/models.dart';
 import 'core/store.dart';
 import 'core/theme.dart';
-import 'features/attendance.dart';
 import 'features/alerts.dart';
+import 'features/attendance.dart';
 import 'features/daily_ops.dart';
 import 'features/dashboard.dart';
 import 'features/day_report.dart';
@@ -21,7 +21,6 @@ import 'features/settlements_extracts.dart';
 import 'features/specs.dart';
 import 'features/zaki.dart';
 import 'widgets/common.dart';
-import 'widgets/entity_form.dart';
 import 'widgets/quick_add.dart';
 
 Future<void> main() async {
@@ -41,6 +40,17 @@ class DortmunApp extends StatelessWidget {
     return AnimatedBuilder(
       animation: Listenable.merge([store, DesktopPrefs.instance]),
       builder: (context, _) {
+        // إعداد الكثافة واحد: لو اتغيّر من صفحة الإعدادات (store.density)
+        // نزامن تفضيلات سطح المكتب عشان الثيم يتحدث فوراً.
+        final prefs = DesktopPrefs.instance;
+        final storeCompact = store.density == 'compact';
+        if (prefs.compact != storeCompact) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (DesktopPrefs.instance.compact != storeCompact) {
+              DesktopPrefs.instance.setCompact(storeCompact);
+            }
+          });
+        }
         return MaterialApp(
           title: AppConfig.appName,
           debugShowCheckedModeBanner: false,
@@ -50,14 +60,8 @@ class DortmunApp extends StatelessWidget {
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
           ],
-          theme: dortmunTheme(
-            Brightness.light,
-            compact: DesktopPrefs.instance.compact,
-          ),
-          darkTheme: dortmunTheme(
-            Brightness.dark,
-            compact: DesktopPrefs.instance.compact,
-          ),
+          theme: dortmunTheme(Brightness.light, compact: prefs.compact),
+          darkTheme: dortmunTheme(Brightness.dark, compact: prefs.compact),
           themeMode: switch (store.themeMode) {
             'light' => ThemeMode.light,
             'dark' => ThemeMode.dark,
@@ -72,6 +76,7 @@ class DortmunApp extends StatelessWidget {
   }
 }
 
+/// دخول المالك: بطاقة مدمجة في المنتصف على خلفية كحلية هادئة.
 class LoginPage extends StatefulWidget {
   final AppStore store;
   const LoginPage({super.key, required this.store});
@@ -98,166 +103,143 @@ class _LoginPageState extends State<LoginPage> {
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(gradient: DortmunColors.navyGradient),
-        child: Stack(
-          children: [
-            Positioned(
-              top: -70,
-              left: -50,
-              child: _glow(220, DortmunColors.blue),
-            ),
-            Positioned(
-              bottom: -90,
-              right: -60,
-              child: _glow(260, DortmunColors.amber),
-            ),
-            SafeArea(
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const DortmunLogo(size: 136, radius: 36),
-                      const SizedBox(height: 20),
-                      const Text(
-                        'شركة دورتمون للمقاولات',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 26,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      const Text(
-                        'نظام الإدارة الهندسية والمالية الحديث',
-                        style: TextStyle(color: Color(0xFFCBD5E1)),
-                      ),
-                      const SizedBox(height: 30),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 460),
-                        child: Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(22),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                const Text(
-                                  'دخول المالك',
-                                  style: TextStyle(
-                                    fontSize: 19,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                TextField(
-                                  controller: _email,
-                                  keyboardType: TextInputType.emailAddress,
-                                  decoration: const InputDecoration(
-                                    labelText: 'البريد الإلكتروني',
-                                    prefixIcon: Icon(Icons.mail_outline),
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                TextField(
-                                  controller: _password,
-                                  obscureText: !_showPassword,
-                                  decoration: InputDecoration(
-                                    labelText: 'كلمة السر',
-                                    prefixIcon: const Icon(Icons.lock_outline),
-                                    suffixIcon: IconButton(
-                                      icon: Icon(
-                                        _showPassword
-                                            ? Icons.visibility_off_outlined
-                                            : Icons.visibility_outlined,
-                                      ),
-                                      onPressed: () => setState(
-                                        () => _showPassword = !_showPassword,
-                                      ),
-                                    ),
-                                  ),
-                                  onSubmitted: (_) => _submit(),
-                                ),
-                                if (store.authError != null) ...[
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    store.authError!,
-                                    style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .error,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ],
-                                const SizedBox(height: 18),
-                                FilledButton.icon(
-                                  onPressed: store.authBusy ? null : _submit,
-                                  icon: store.authBusy
-                                      ? const SizedBox(
-                                          width: 20,
-                                          height: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(Icons.login_outlined),
-                                  label: const Text('تسجيل الدخول'),
-                                  style: FilledButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 16,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'نفس حساب المالك على الموقع والخادم. كلمة السر لا تُحفظ في التطبيق، والحذف ممنوع من التطبيق نهائياً.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 12),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextButton.icon(
-                        onPressed: () => showAboutDortmun(context, store),
-                        icon: const Icon(
-                          Icons.info_outline,
-                          color: Color(0xFFCBD5E1),
-                          size: 18,
-                        ),
-                        label: const Text(
-                          'عن دورتمون — الإصدار $kDesktopVersion',
-                          style: TextStyle(color: Color(0xFFCBD5E1)),
-                        ),
-                      ),
-                    ],
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const DortmunLogo(size: 76, radius: 18),
+                const SizedBox(height: 14),
+                const Text(
+                  'شركة دورتمون للمقاولات',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
-              ),
+                const Text(
+                  'نظام الإدارة الهندسية والمالية — نسخة ويندوز',
+                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5),
+                ),
+                const SizedBox(height: 20),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 400),
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'دخول المالك',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _email,
+                            keyboardType: TextInputType.emailAddress,
+                            decoration: const InputDecoration(
+                              labelText: 'البريد الإلكتروني',
+                              prefixIcon: Icon(Icons.mail_outline, size: 19),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: _password,
+                            obscureText: !_showPassword,
+                            decoration: InputDecoration(
+                              labelText: 'كلمة السر',
+                              prefixIcon: const Icon(
+                                Icons.lock_outline,
+                                size: 19,
+                              ),
+                              suffixIcon: IconButton(
+                                icon: Icon(
+                                  _showPassword
+                                      ? Icons.visibility_off_outlined
+                                      : Icons.visibility_outlined,
+                                  size: 19,
+                                ),
+                                onPressed: () => setState(
+                                  () => _showPassword = !_showPassword,
+                                ),
+                              ),
+                            ),
+                            onSubmitted: (_) => _submit(),
+                          ),
+                          if (store.authError != null) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              store.authError!,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          FilledButton.icon(
+                            onPressed: store.authBusy ? null : _submit,
+                            icon: store.authBusy
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.login_outlined, size: 18),
+                            label: const Text('تسجيل الدخول'),
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            'نفس حساب المالك على الموقع والخادم. كلمة السر لا تُحفظ في التطبيق، والحذف ممنوع من التطبيق نهائياً.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextButton.icon(
+                  onPressed: () => showAboutDortmun(context, store),
+                  icon: const Icon(
+                    Icons.info_outline,
+                    color: Color(0xFFCBD5E1),
+                    size: 16,
+                  ),
+                  label: const Text(
+                    'عن دورتمون — الإصدار $kDesktopVersion',
+                    style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
-
-  Widget _glow(double size, Color color) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      gradient: RadialGradient(
-        colors: [color.withValues(alpha: 0.4), Colors.transparent],
-      ),
-    ),
-  );
 
   Future<void> _submit() async {
     await widget.store.signIn(_email.text, _password.text);
   }
 }
 
+/// هيكل التطبيق: على سطح المكتب مساحة عمل بتبويبات (الأقسام الخمسة
+/// الرئيسية مثبتة، وباقي الصفحات والسجلات تُفتح كتبويبات قابلة للإغلاق
+/// مع الاحتفاظ بحالتها)، وعلى النافذة الضيقة هيكل موبايل احتياطي.
 class HomeShell extends StatefulWidget {
   final AppStore store;
   const HomeShell({super.key, required this.store});
@@ -267,9 +249,28 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  /// تبويب الهيكل الضيق (موبايل/نافذة صغيرة).
   int _tab = 0;
+
+  /// تبويبات مساحة عمل سطح المكتب.
+  final List<WorkspaceTab> _tabs = [
+    for (final route in desktopTabRoutes)
+      WorkspaceTab(
+        route: route,
+        label: navItemForRoute(route)!.label,
+        icon: navItemForRoute(route)!.icon,
+        color: navItemForRoute(route)!.color,
+        pinned: true,
+      ),
+  ];
   String _activeRoute = 'dashboard';
+
+  /// صفحات التبويبات مبنية مرة واحدة ومحتفظ بحالتها (IndexedStack).
+  final Map<String, Widget> _tabPages = {};
+
   static const _channel = MethodChannel('dortmun/shortcuts');
+
+  bool get _isDesktop => MediaQuery.sizeOf(context).width >= kDesktopBreakpoint;
 
   @override
   void initState() {
@@ -298,7 +299,9 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  void _selectTab(int i) {
+  // ─────────────────────── التنقل والتبويبات ───────────────────────
+
+  void _selectPinned(int i) {
     setState(() {
       _tab = i;
       _activeRoute = desktopTabRoutes[i];
@@ -309,84 +312,57 @@ class _HomeShellState extends State<HomeShell> {
   void _openPalette() =>
       showCommandPalette(context, store: widget.store, onRoute: _openRoute);
 
+  static const _formRoutes = {
+    'advance-new',
+    'expense-new',
+    'incoming-new',
+    'worker-new',
+    'check-new',
+  };
+
   void _openRoute(String route, {bool recordRecent = true}) {
     final store = widget.store;
     if (route == 'about') {
       showAboutDortmun(context, store);
       return;
     }
+    // نماذج الإضافة: حوار مدمج على سطح المكتب، صفحة على الضيق.
+    if (_formRoutes.contains(route)) {
+      final spec = switch (route) {
+        'advance-new' => advancesSpec(),
+        'expense-new' => expensesSpec(),
+        'incoming-new' => incomingSpec(),
+        'worker-new' => workersSpec(),
+        _ => checksSpec(),
+      };
+      openEntityForm(context, store, spec);
+      return;
+    }
+    if (route == 'attendance') route = 'daily-ops';
     // على سطح المكتب البحث الشامل هو لوحة الأوامر Ctrl+K.
-    if (route == 'search' &&
-        MediaQuery.sizeOf(context).width >= kDesktopBreakpoint) {
+    if (route == 'search' && _isDesktop) {
       _openPalette();
       return;
     }
     if (recordRecent) DesktopPrefs.instance.recordRecent(route);
-    // تبويبات رئيسية
-    const tabRoutes = {
-      'dashboard': 0,
-      'daily-ops': 1,
-      'attendance': 1,
-      'custodians': 2,
-      'excel': 3,
-      'zaki': 4,
-    };
-    if (tabRoutes.containsKey(route)) {
+
+    if (_isDesktop) {
+      _openTab(route);
+      return;
+    }
+    // هيكل ضيق: التبويبات الرئيسية أو صفحة مدفوعة.
+    final pinnedIndex = desktopTabRoutes.indexOf(route);
+    if (pinnedIndex >= 0) {
       setState(() {
-        _tab = tabRoutes[route]!;
-        _activeRoute = desktopTabRoutes[_tab];
+        _tab = pinnedIndex;
+        _activeRoute = route;
       });
       return;
     }
-    Widget? page;
-    switch (route) {
-      case 'workers':
-        page = AdaptiveEntityListPage(store: store, spec: workersSpec());
-      case 'projects':
-        page = AdaptiveEntityListPage(store: store, spec: projectsSpec());
-      case 'bulk':
-        page = BulkPage(store: store);
-      case 'advances':
-        page = AdaptiveEntityListPage(store: store, spec: advancesSpec());
-      case 'checks':
-        page = AdaptiveEntityListPage(store: store, spec: checksSpec());
-      case 'expenses':
-        page = AdaptiveEntityListPage(store: store, spec: expensesSpec());
-      case 'incoming':
-        page = AdaptiveEntityListPage(store: store, spec: incomingSpec());
-      case 'extracts':
-        page = ExtractsPage(store: store);
-      case 'extras':
-        page = AdaptiveEntityListPage(store: store, spec: extrasSpec());
-      case 'deductions':
-        page = AdaptiveEntityListPage(store: store, spec: deductionsSpec());
-      case 'settlements':
-        page = SettlementsPage(store: store);
-      case 'reports':
-        page = ReportsPage(store: store);
-      case 'ledger':
-        page = LedgerPage(store: store);
-      case 'daily':
-      case 'day-report':
-        page = DayReportPage(store: store);
-      case 'alerts':
-        page = AlertsPage(store: store);
-      case 'sync':
-        page = SyncCenterPage(store: store);
-      case 'notifications':
-        page = NotificationsPage(store: store);
-      case 'settings':
-        page = SettingsPage(store: store);
-      case 'search':
-        page = GlobalSearchPage(store: store);
-      case 'advance-new':
-        page = EntityFormPage(store: store, spec: advancesSpec());
-      case 'expense-new':
-        page = EntityFormPage(store: store, spec: expensesSpec());
-    }
+    final page = _pageForRoute(route, embedded: false);
     if (page != null) {
       setState(() => _activeRoute = route);
-      Navigator.push(context, MaterialPageRoute(builder: (_) => page!)).then((
+      Navigator.push(context, MaterialPageRoute(builder: (_) => page)).then((
         _,
       ) {
         if (mounted) {
@@ -396,7 +372,251 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  static const _tabs = [
+  void _openTab(String route) {
+    final existing = _tabs.indexWhere((t) => t.route == route);
+    setState(() {
+      if (existing < 0) {
+        _tabs.add(_tabForRoute(route));
+      }
+      _activeRoute = route;
+      final pinnedIndex = desktopTabRoutes.indexOf(route);
+      if (pinnedIndex >= 0) _tab = pinnedIndex;
+    });
+  }
+
+  WorkspaceTab _tabForRoute(String route) {
+    final item = navItemForRoute(route);
+    if (item != null) {
+      return WorkspaceTab(
+        route: route,
+        label: item.label,
+        icon: item.icon,
+        color: item.color,
+      );
+    }
+    if (route.startsWith('record:')) {
+      final parts = route.split(':');
+      final collection = parts.length > 1 ? parts[1] : '';
+      final id = parts.length > 2 ? int.tryParse(parts[2]) : null;
+      final record = widget.store.byId(collection, id);
+      final spec = specForCollection(collection);
+      final label = record != null && spec != null
+          ? spec.tileTitle(widget.store, record)
+          : 'تفاصيل سجل';
+      return WorkspaceTab(
+        route: route,
+        label: label,
+        icon: spec?.icon ?? Icons.description_outlined,
+        color: DortmunColors.blue,
+      );
+    }
+    if (route.startsWith('custodian-detail:')) {
+      final id = route.substring('custodian-detail:'.length);
+      return WorkspaceTab(
+        route: route,
+        label: custodianLabel(id),
+        icon: Icons.account_balance_wallet_outlined,
+        color: DortmunColors.violet,
+      );
+    }
+    return WorkspaceTab(
+      route: route,
+      label: route,
+      icon: Icons.tab_outlined,
+      color: DortmunColors.slate,
+    );
+  }
+
+  void _closeTab(String route) {
+    final index = _tabs.indexWhere((t) => t.route == route);
+    if (index < 0 || _tabs[index].pinned) return;
+    setState(() {
+      _tabs.removeAt(index);
+      _tabPages.remove(route);
+      if (_activeRoute == route) {
+        final next = _tabs[(index - 1).clamp(0, _tabs.length - 1)];
+        _activeRoute = next.route;
+        final pinnedIndex = desktopTabRoutes.indexOf(next.route);
+        if (pinnedIndex >= 0) _tab = pinnedIndex;
+      }
+    });
+  }
+
+  void _closeOtherTabs(String keepRoute) {
+    setState(() {
+      _tabs.removeWhere((t) {
+        final remove = !t.pinned && t.route != keepRoute;
+        if (remove) _tabPages.remove(t.route);
+        return remove;
+      });
+      _activeRoute = keepRoute;
+    });
+  }
+
+  void _closeAllClosableTabs() {
+    setState(() {
+      _tabs.removeWhere((t) {
+        if (!t.pinned) _tabPages.remove(t.route);
+        return !t.pinned;
+      });
+      if (!desktopTabRoutes.contains(_activeRoute)) {
+        _activeRoute = 'dashboard';
+        _tab = 0;
+      }
+    });
+  }
+
+  void _cycleTab(int direction) {
+    if (_tabs.length < 2) return;
+    final index = _tabs.indexWhere((t) => t.route == _activeRoute);
+    final next = _tabs[(index + direction) % _tabs.length];
+    setState(() {
+      _activeRoute = next.route;
+      final pinnedIndex = desktopTabRoutes.indexOf(next.route);
+      if (pinnedIndex >= 0) _tab = pinnedIndex;
+    });
+  }
+
+  void _closeActiveTab() => _closeTab(_activeRoute);
+
+  /// صفحة مسار ما. [embedded] داخل تبويب: القوائم بدون Scaffold/AppBar.
+  Widget? _pageForRoute(String route, {required bool embedded}) {
+    final store = widget.store;
+    void openRecord(String collection, Rec record) =>
+        _openRoute('record:$collection:${intOf(record, 'id')}');
+    AdaptiveEntityListPage listPage(spec) => AdaptiveEntityListPage(
+      store: store,
+      spec: spec,
+      embedded: embedded,
+      onOpenRecord: embedded ? openRecord : null,
+    );
+    switch (route) {
+      case 'dashboard':
+        return DashboardPage(store: store, openRoute: _openRoute);
+      case 'daily-ops':
+        return DailyOpsPage(store: store);
+      case 'custodians':
+        return CustodiansPage(store: store);
+      case 'excel':
+        return LiveExcelPage(store: store);
+      case 'zaki':
+        return ZakiPage(store: store);
+      case 'workers':
+        return listPage(workersSpec());
+      case 'projects':
+        return listPage(projectsSpec());
+      case 'bulk':
+        return BulkPage(store: store);
+      case 'advances':
+        return listPage(advancesSpec());
+      case 'checks':
+        return listPage(checksSpec());
+      case 'expenses':
+        return listPage(expensesSpec());
+      case 'incoming':
+        return listPage(incomingSpec());
+      case 'extracts':
+        return ExtractsPage(store: store);
+      case 'extras':
+        return listPage(extrasSpec());
+      case 'deductions':
+        return listPage(deductionsSpec());
+      case 'settlements':
+        return SettlementsPage(store: store);
+      case 'reports':
+        return ReportsPage(store: store);
+      case 'ledger':
+        return LedgerPage(store: store);
+      case 'daily':
+      case 'day-report':
+        return DayReportPage(store: store);
+      case 'alerts':
+        return AlertsPage(store: store);
+      case 'sync':
+        return SyncCenterPage(store: store);
+      case 'notifications':
+        return NotificationsPage(store: store);
+      case 'settings':
+        return SettingsPage(store: store);
+      case 'search':
+        return GlobalSearchPage(store: store);
+    }
+    if (route.startsWith('record:')) {
+      final parts = route.split(':');
+      if (parts.length == 3) {
+        final collection = parts[1];
+        final id = int.tryParse(parts[2]);
+        if (id != null) {
+          return switch (collection) {
+            'workers' => WorkerDetailPage(store: store, workerId: id),
+            'projects' => ProjectDetailPage(store: store, projectId: id),
+            'checks' => CheckDetailPage(store: store, checkId: id),
+            _ => RecordDetailPage(
+              store: store,
+              collection: collection,
+              recordId: id,
+            ),
+          };
+        }
+      }
+    }
+    if (route.startsWith('custodian-detail:')) {
+      return CustodianDetailPage(
+        store: store,
+        custodianId: route.substring('custodian-detail:'.length),
+      );
+    }
+    return null;
+  }
+
+  Widget _tabPage(String route) {
+    return _tabPages.putIfAbsent(
+      route,
+      () => KeyedSubtree(
+        key: ValueKey('tab-$route'),
+        child: _pageForRoute(route, embedded: true) ?? const SizedBox.shrink(),
+      ),
+    );
+  }
+
+  /// المسار المظلّل في الشريط الجانبي (تبويب سجل يظلّل قسمه).
+  String get _sidebarRoute {
+    if (_activeRoute.startsWith('custodian-detail:')) return 'custodians';
+    if (_activeRoute.startsWith('record:')) {
+      final collection = _activeRoute.split(':').elementAtOrNull(1);
+      return switch (collection) {
+        'workers' => 'workers',
+        'projects' => 'projects',
+        'checks' => 'checks',
+        'advances' => 'advances',
+        'expenses' => 'expenses',
+        'incomingPayments' => 'incoming',
+        'deductions' => 'deductions',
+        'extras' => 'extras',
+        'extracts' => 'extracts',
+        'custodianTransfers' => 'custodians',
+        _ => _activeRoute,
+      };
+    }
+    return _activeRoute;
+  }
+
+  (String, String) get _breadcrumb {
+    final tab = _tabs.where((t) => t.route == _activeRoute).firstOrNull;
+    final item = navItemForRoute(_activeRoute);
+    if (item != null) return (item.label, item.group);
+    if (_activeRoute.startsWith('record:')) {
+      final collection = _activeRoute.split(':').elementAtOrNull(1) ?? '';
+      final spec = specForCollection(collection);
+      return (tab?.label ?? 'تفاصيل', spec?.title ?? 'سجلات');
+    }
+    if (_activeRoute.startsWith('custodian-detail:')) {
+      return (tab?.label ?? 'أمين', 'الأمناء');
+    }
+    return (tab?.label ?? 'دورتمون', companyNameOf(widget.store));
+  }
+
+  static const _phoneTabs = [
     (Icons.dashboard_outlined, Icons.dashboard, 'اللوحة'),
     (Icons.how_to_reg_outlined, Icons.how_to_reg, 'تشغيل اليوم'),
     (
@@ -411,20 +631,12 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
-    final pages = [
-      DashboardPage(store: store, openRoute: _openRoute),
-      DailyOpsPage(store: store),
-      CustodiansPage(store: store),
-      LiveExcelPage(store: store),
-      ZakiPage(store: store),
-    ];
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final shell = LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth >= kDesktopBreakpoint) {
-          return _desktopShell(context, pages);
+          return _desktopShell(context);
         }
-        return _phoneShell(context, pages, dark);
+        return _phoneShell(context);
       },
     );
     return ShellShortcuts(
@@ -432,15 +644,20 @@ class _HomeShellState extends State<HomeShell> {
       onQuickAdd: () => showQuickAddSheet(context, store),
       onExport: () => exportAllExcel(context, store),
       onSync: () => syncNow(context, store),
-      onTab: _selectTab,
+      onTab: _selectPinned,
+      onCycleTab: _cycleTab,
+      onCloseTab: _closeActiveTab,
       child: shell,
     );
   }
 
-  /// هيكل ويندوز 11: شريط جانبي + شريط أوامر + محتوى على خلفية Mica.
-  Widget _desktopShell(BuildContext context, List<Widget> pages) {
+  /// هيكل سطح المكتب: شريط جانبي كثيف + Ribbon + تبويبات + محتوى + شريط حالة.
+  Widget _desktopShell(BuildContext context) {
     final store = widget.store;
-    final active = navItemForRoute(_activeRoute);
+    final (title, group) = _breadcrumb;
+    final activeIndex = _tabs
+        .indexWhere((t) => t.route == _activeRoute)
+        .clamp(0, _tabs.length - 1);
     return Scaffold(
       body: MicaBackground(
         child: Row(
@@ -448,7 +665,7 @@ class _HomeShellState extends State<HomeShell> {
           children: [
             DesktopSidebar(
               store: store,
-              activeRoute: _activeRoute,
+              activeRoute: _sidebarRoute,
               onRoute: _openRoute,
               onSearch: _openPalette,
             ),
@@ -457,28 +674,40 @@ class _HomeShellState extends State<HomeShell> {
                 children: [
                   DesktopCommandBar(
                     store: store,
-                    title: active?.label ?? 'دورتمون',
-                    subtitle:
-                        '${active?.group ?? ''} · ${companyNameOf(store)}',
+                    title: title,
+                    subtitle: group,
                     onSearch: _openPalette,
                     onQuickAdd: () => showQuickAddSheet(context, store),
                     onAlerts: () => _openRoute('alerts'),
+                    onRoute: _openRoute,
+                  ),
+                  DesktopTabStrip(
+                    tabs: _tabs,
+                    activeRoute: _activeRoute,
+                    onSelect: (route) => setState(() {
+                      _activeRoute = route;
+                      final pinnedIndex = desktopTabRoutes.indexOf(route);
+                      if (pinnedIndex >= 0) _tab = pinnedIndex;
+                    }),
+                    onClose: _closeTab,
+                    onCloseOthers: _closeOtherTabs,
+                    onCloseAllClosable: _closeAllClosableTabs,
+                  ),
+                  AnimatedBuilder(
+                    animation: store,
+                    builder: (context, _) =>
+                        (store.pendingChanges > 0 ||
+                            store.syncStatus == SyncStatus.error)
+                        ? _syncBanner(context)
+                        : const SizedBox.shrink(),
                   ),
                   Expanded(
-                    child: AnimatedBuilder(
-                      animation: store,
-                      builder: (context, _) => Column(
-                        children: [
-                          if (store.pendingChanges > 0 ||
-                              store.syncStatus == SyncStatus.error)
-                            _syncBanner(context),
-                          Expanded(
-                            child: IndexedStack(index: _tab, children: pages),
-                          ),
-                        ],
-                      ),
+                    child: IndexedStack(
+                      index: activeIndex,
+                      children: [for (final tab in _tabs) _tabPage(tab.route)],
                     ),
                   ),
+                  DesktopStatusBar(store: store, onRoute: _openRoute),
                 ],
               ),
             ),
@@ -488,8 +717,17 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  Widget _phoneShell(BuildContext context, List<Widget> pages, bool dark) {
+  /// هيكل النافذة الضيقة الاحتياطي (أقل من 900px) — لا يظهر على سطح المكتب.
+  Widget _phoneShell(BuildContext context) {
     final store = widget.store;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final pages = [
+      DashboardPage(store: store, openRoute: _openRoute),
+      DailyOpsPage(store: store),
+      CustodiansPage(store: store),
+      LiveExcelPage(store: store),
+      ZakiPage(store: store),
+    ];
     return Scaffold(
       extendBody: true,
       drawer: _drawer(context),
@@ -497,8 +735,8 @@ class _HomeShellState extends State<HomeShell> {
         title: const Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            DortmunLogo(size: 40, radius: 12),
-            SizedBox(width: 10),
+            DortmunLogo(size: 34, radius: 9),
+            SizedBox(width: 9),
             Text('دورتمون'),
           ],
         ),
@@ -556,7 +794,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
       floatingActionButton: Padding(
-        padding: const EdgeInsets.only(bottom: 92),
+        padding: const EdgeInsets.only(bottom: 84),
         child: FloatingActionButton.extended(
           heroTag: 'quick-add',
           onPressed: () => showQuickAddSheet(context, store),
@@ -567,12 +805,11 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ),
       ),
-      // شريط سفلي طائر بكيرف — تصميم حديث
       bottomNavigationBar: SafeArea(
         top: false,
         child: Container(
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+          margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
           decoration: BoxDecoration(
             gradient: LinearGradient(
               colors: dark
@@ -581,20 +818,13 @@ class _HomeShellState extends State<HomeShell> {
               begin: Alignment.topRight,
               end: Alignment.bottomLeft,
             ),
-            borderRadius: BorderRadius.circular(34),
+            borderRadius: BorderRadius.circular(26),
             border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-            boxShadow: [
-              BoxShadow(
-                color: DortmunColors.navy.withValues(alpha: 0.45),
-                blurRadius: 28,
-                offset: const Offset(0, 14),
-              ),
-            ],
           ),
           child: Row(
             children: [
-              for (var i = 0; i < _tabs.length; i++)
-                Expanded(child: _navItem(i)),
+              for (var i = 0; i < _phoneTabs.length; i++)
+                Expanded(child: _phoneNavItem(i)),
             ],
           ),
         ),
@@ -609,12 +839,10 @@ class _HomeShellState extends State<HomeShell> {
     final isError = store.syncStatus == SyncStatus.error;
     final color = isError ? DortmunColors.rose : DortmunColors.amberDark;
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 6, 16, 2),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
+        color: color.withValues(alpha: 0.12),
+        border: Border(bottom: BorderSide(color: color.withValues(alpha: 0.4))),
       ),
       child: Row(
         children: [
@@ -623,9 +851,9 @@ class _HomeShellState extends State<HomeShell> {
                 ? Icons.sync
                 : Icons.cloud_upload_outlined,
             color: color,
-            size: 21,
+            size: 17,
           ),
-          const SizedBox(width: 9),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               isError && store.lastSyncError != null
@@ -633,8 +861,10 @@ class _HomeShellState extends State<HomeShell> {
                   : store.syncStatus == SyncStatus.syncing
                   ? 'جارٍ رفع ${store.number(store.pendingChanges)} تغيير للخادم…'
                   : 'فيه ${store.number(store.pendingChanges)} تغيير لسه ما وصلش الخادم — هيترفع تلقائياً',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 12,
                 fontWeight: FontWeight.w800,
                 color: color,
               ),
@@ -654,7 +884,7 @@ class _HomeShellState extends State<HomeShell> {
             },
             child: const Text(
               'ارفع دلوقتي',
-              style: TextStyle(fontWeight: FontWeight.w900),
+              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
             ),
           ),
         ],
@@ -662,28 +892,17 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  Widget _navItem(int i) {
+  Widget _phoneNavItem(int i) {
     final selected = _tab == i;
-    final (icon, activeIcon, label) = _tabs[i];
+    final (icon, activeIcon, label) = _phoneTabs[i];
     return InkWell(
-      onTap: () => _selectTab(i),
-      borderRadius: BorderRadius.circular(26),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 320),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+      onTap: () => _selectPinned(i),
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
         decoration: BoxDecoration(
-          gradient: selected ? DortmunColors.amberGradient : null,
-          borderRadius: BorderRadius.circular(26),
-          boxShadow: selected
-              ? [
-                  BoxShadow(
-                    color: DortmunColors.amber.withValues(alpha: 0.5),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
-                  ),
-                ]
-              : null,
+          color: selected ? DortmunColors.amber : null,
+          borderRadius: BorderRadius.circular(20),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -691,15 +910,15 @@ class _HomeShellState extends State<HomeShell> {
             Icon(
               selected ? activeIcon : icon,
               color: selected ? DortmunColors.navy : const Color(0xFFCBD5E1),
-              size: 23,
+              size: 21,
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 2),
             Text(
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w900,
                 color: selected ? DortmunColors.navy : const Color(0xFFCBD5E1),
               ),
@@ -715,16 +934,9 @@ class _HomeShellState extends State<HomeShell> {
     final b = store.custodianBalances;
     Widget item(String route, String label, IconData icon, Color color) {
       return ListTile(
-        leading: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.13),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(icon, color: color, size: 20),
-        ),
+        leading: Icon(icon, color: color, size: 20),
         title: Text(label, style: const TextStyle(fontWeight: FontWeight.w800)),
-        trailing: const Icon(Icons.chevron_left, size: 19),
+        trailing: const Icon(Icons.chevron_left, size: 18),
         onTap: () {
           Navigator.pop(context);
           _openRoute(route);
@@ -733,11 +945,11 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     Widget groupTitle(String t) => Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
       child: Text(
         t,
         style: TextStyle(
-          fontSize: 12.5,
+          fontSize: 11.5,
           fontWeight: FontWeight.w900,
           color: Theme.of(context).colorScheme.onSurfaceVariant,
         ),
@@ -751,20 +963,17 @@ class _HomeShellState extends State<HomeShell> {
           padding: EdgeInsets.zero,
           children: [
             Container(
-              padding: const EdgeInsets.fromLTRB(20, 52, 20, 22),
+              padding: const EdgeInsets.fromLTRB(16, 44, 16, 16),
               decoration: const BoxDecoration(
                 gradient: DortmunColors.navyGradient,
-                borderRadius: BorderRadius.only(
-                  bottomLeft: Radius.circular(34),
-                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      const DortmunLogo(size: 58, radius: 17),
-                      const SizedBox(width: 12),
+                      const DortmunLogo(size: 48, radius: 13),
+                      const SizedBox(width: 11),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -775,7 +984,7 @@ class _HomeShellState extends State<HomeShell> {
                                   : strOf(store.settings, 'companyName'),
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 18,
+                                fontSize: 16,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
@@ -783,7 +992,7 @@ class _HomeShellState extends State<HomeShell> {
                               store.supabase.userEmail ?? '',
                               style: const TextStyle(
                                 color: Color(0xFFCBD5E1),
-                                fontSize: 12,
+                                fontSize: 11.5,
                               ),
                             ),
                           ],
@@ -791,7 +1000,7 @@ class _HomeShellState extends State<HomeShell> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   Row(
                     children: [
                       Expanded(
@@ -802,14 +1011,14 @@ class _HomeShellState extends State<HomeShell> {
                               'إجمالي اللي مع الأمناء',
                               style: TextStyle(
                                 color: Color(0xFFCBD5E1),
-                                fontSize: 12,
+                                fontSize: 11.5,
                               ),
                             ),
                             Text(
                               store.money(b.totalBalance),
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 23,
+                                fontSize: 20,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
@@ -817,7 +1026,7 @@ class _HomeShellState extends State<HomeShell> {
                               'فودافون ${store.money(b.totalVodafone)} · جيب ${store.money(b.totalPocket)}',
                               style: const TextStyle(
                                 color: Color(0xFFDBEAFE),
-                                fontSize: 12,
+                                fontSize: 11.5,
                               ),
                             ),
                           ],
@@ -969,7 +1178,7 @@ class _HomeShellState extends State<HomeShell> {
             item('about', 'عن دورتمون', Icons.info_outline, DortmunColors.sky),
             const SizedBox(height: 10),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               child: SegmentedButton<String>(
                 segments: const [
                   ButtonSegment(value: 'system', label: Text('حسب الجهاز')),
@@ -983,9 +1192,9 @@ class _HomeShellState extends State<HomeShell> {
                 },
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               child: OutlinedButton.icon(
                 onPressed: () async {
                   Navigator.pop(context);
@@ -995,16 +1204,16 @@ class _HomeShellState extends State<HomeShell> {
                 label: const Text('تسجيل الخروج'),
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
+              padding: EdgeInsets.symmetric(horizontal: 16),
               child: Text(
                 'الحذف ممنوع من التطبيق نهائياً — الحذف من Supabase بس.\nالإصدار $kDesktopVersion',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12),
+                style: TextStyle(fontSize: 11.5),
               ),
             ),
-            const SizedBox(height: 26),
+            const SizedBox(height: 22),
           ],
         ),
       ),
@@ -1013,6 +1222,7 @@ class _HomeShellState extends State<HomeShell> {
 }
 
 /// بحث شامل في كل البيانات — دوس على أي نتيجة تفتح تفاصيلها.
+/// (على سطح المكتب البحث الأساسي هو لوحة الأوامر Ctrl+K.)
 class GlobalSearchPage extends StatefulWidget {
   final AppStore store;
   const GlobalSearchPage({super.key, required this.store});
@@ -1102,53 +1312,69 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
     }
     return Scaffold(
       appBar: AppBar(title: const Text('بحث شامل')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+      body: Column(
         children: [
-          TextField(
-            autofocus: true,
-            decoration: const InputDecoration(
-              hintText: 'ابحث عن عامل، مشروع، شيك، سلفة…',
-              prefixIcon: Icon(Icons.search),
-            ),
-            onChanged: (v) => setState(() => _query = v),
-          ),
-          const SizedBox(height: 14),
-          if (_query.trim().length < 2)
-            const EmptyState(
-              'اكتب حرفين على الأقل للبحث في كل البيانات',
-              icon: Icons.search,
-            )
-          else if (results.isEmpty)
-            const EmptyState(
-              'لا توجد نتائج مطابقة',
-              icon: Icons.search_off_outlined,
-            )
-          else
-            for (final (collection, r, title, sub, icon) in results.take(
-              80,
-            )) ...[
-              Card(
-                child: ListTile(
-                  leading: Container(
-                    padding: const EdgeInsets.all(9),
-                    decoration: BoxDecoration(
-                      color: DortmunColors.blue.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(13),
-                    ),
-                    child: Icon(icon, color: DortmunColors.blue, size: 21),
-                  ),
-                  title: Text(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  subtitle: Text(sub),
-                  trailing: const Icon(Icons.chevron_left),
-                  onTap: () => openRecordDetail(context, store, collection, r),
-                ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: TextField(
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'ابحث عن عامل، مشروع، شيك، سلفة…',
+                prefixIcon: Icon(Icons.search, size: 19),
               ),
-              const SizedBox(height: 9),
-            ],
+              onChanged: (v) => setState(() => _query = v),
+            ),
+          ),
+          Expanded(
+            child: _query.trim().length < 2
+                ? const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: EmptyState(
+                      'اكتب حرفين على الأقل للبحث في كل البيانات',
+                      icon: Icons.search,
+                    ),
+                  )
+                : results.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: EmptyState(
+                      'لا توجد نتائج مطابقة',
+                      icon: Icons.search_off_outlined,
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: results.length.clamp(0, 80),
+                    itemBuilder: (context, i) {
+                      final (collection, r, title, sub, icon) = results[i];
+                      return DenseTableRow(
+                        height: 40,
+                        zebra: i.isOdd,
+                        flexes: const [1],
+                        onTap: () =>
+                            openRecordDetail(context, store, collection, r),
+                        cells: [
+                          Row(
+                            children: [
+                              Icon(icon, size: 18, color: DortmunColors.blue),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    TableCellText(title, bold: true),
+                                    TableCellText(sub, muted: true),
+                                  ],
+                                ),
+                              ),
+                              const Icon(Icons.chevron_left, size: 17),
+                            ],
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
         ],
       ),
     );

@@ -521,23 +521,84 @@ EntitySpec? specForCollection(String collection) => switch (collection) {
   _ => null,
 };
 
+/// فتح نموذج إضافة/تعديل: على سطح المكتب حوار مدمج في المنتصف
+/// (لا صفحة موبايل كاملة ولا Bottom Sheet)، وعلى الشاشة الضيقة صفحة عادية.
+/// الحفظ يغلق الحوار بنفس Navigator.pop الموجود في EntityFormPage.
+Future<bool?> openEntityForm(
+  BuildContext context,
+  AppStore store,
+  EntitySpec spec, {
+  Rec? existing,
+}) {
+  if (MediaQuery.sizeOf(context).width < 760) {
+    return Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            EntityFormPage(store: store, spec: spec, existing: existing),
+      ),
+    );
+  }
+  final size = MediaQuery.sizeOf(context);
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => Dialog(
+      clipBehavior: Clip.antiAlias,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+      child: SizedBox(
+        width: 640,
+        height: (size.height - 56).clamp(420.0, 780.0),
+        child: EntityFormPage(store: store, spec: spec, existing: existing),
+      ),
+    ),
+  );
+}
+
+/// عمود في جدول البيانات.
+class _Column {
+  final String key; // 'title' | 'amount' | field key
+  final String label;
+  final int flex;
+  final bool numeric;
+  final bool endAlign;
+  final FieldSpec? field;
+  const _Column(
+    this.key,
+    this.label, {
+    this.flex = 2,
+    this.numeric = false,
+    this.endAlign = false,
+    this.field,
+  });
+}
+
 /// ────────────────────────────────────────────────────────────────────
-/// قائمة كيان تكيفية لسطح المكتب:
-/// - شاشة واسعة (>= 1000): قائمة + تفاصيل السجل المحدد جنب بعض
-///   (master-detail)، تحديد متعدد بمربعات، شريط إجراءات جماعية
-///   (تصدير Excel + مجاميع — بدون حذف إطلاقاً)، قائمة كليك يمين،
-///   وتنقّل بالكيبورد (أسهم + Enter).
-/// - شاشة ضيقة: نفس EntityListPage الحالية بدون أي تغيير سلوك.
-/// نفس توقيع EntityListPage عشان الدمج يكون استبدال اسم بس.
+/// قائمة كيان كجدول بيانات سطح مكتب حقيقي:
+/// - أعمدة مشتقة من حقول الكيان، عناوين قابلة للفرز بالنقر.
+/// - صفوف كثيفة (32px مدمجة)، تظليل متناوب، hover، تحديد متعدد
+///   بمربعات مع مجاميع في شريط سفلي (تصدير فقط — بدون حذف إطلاقاً).
+/// - شريط أدوات: بحث + فلاتر سريعة + تصدير + إضافة (حوار).
+/// - مفتش تفاصيل جانبي عند تحديد صف، ودبل كليك/Enter للتفاصيل الكاملة.
+/// - كيبورد: أسهم، Enter، مسافة للتحديد، Ctrl+A للكل، Home/End.
+/// - embedded: بدون Scaffold/AppBar للعرض داخل تبويب مساحة العمل.
+/// - شاشة ضيقة غير مدمجة: نفس EntityListPage الحالية بدون تغيير سلوك.
 class AdaptiveEntityListPage extends StatefulWidget {
   final AppStore store;
   final EntitySpec spec;
   final Widget? header;
+
+  /// داخل تبويب مساحة العمل: لا Scaffold ولا AppBar.
+  final bool embedded;
+
+  /// فتح سجل في تبويب تفاصيل (يمرره الشيل)؛ بدونه يُفتح بصفحة مدفوعة.
+  final void Function(String collection, Rec record)? onOpenRecord;
   const AdaptiveEntityListPage({
     super.key,
     required this.store,
     required this.spec,
     this.header,
+    this.embedded = false,
+    this.onOpenRecord,
   });
 
   @override
@@ -548,27 +609,237 @@ class _AdaptiveEntityListPageState extends State<AdaptiveEntityListPage> {
   String _query = '';
   int? _selectedId;
   final Set<int> _checked = {};
-  String _sort =
-      'dateDesc'; // dateDesc | dateAsc | amountDesc | amountAsc | title
+  String _filter = 'all';
+  String? _sortKey;
+  bool _sortAsc = false;
+  bool _inspector = true;
   final _focusNode = FocusNode();
-  final _searchFocus = FocusNode();
   final _scroll = ScrollController();
 
   AppStore get store => widget.store;
   EntitySpec get spec => widget.spec;
   bool get _compact => store.density == 'compact';
-  double get _rowHeight => _compact ? 58 : 74;
+  double get _rowHeight => _compact ? 32 : 42;
 
   @override
   void dispose() {
     _focusNode.dispose();
-    _searchFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
+  // ── الأعمدة ──
+
+  static const _titleLabels = {
+    'workers': 'العامل / النحات',
+    'projects': 'المشروع',
+    'advances': 'العامل',
+    'expenses': 'الفئة',
+    'checks': 'الشيك',
+    'deductions': 'العامل',
+    'incomingPayments': 'المصدر',
+    'custodianTransfers': 'الحركة',
+    'extras': 'البند',
+    'dailyHeadcounts': 'اليوم',
+  };
+
+  /// حقول لا تظهر كأعمدة لأنها مكررة مع العنوان أو المبلغ أو نص حر طويل.
+  static const _skipFields = {
+    'amount',
+    'name',
+    'workerId',
+    'category',
+    'number',
+    'bank',
+    'sourceName',
+    'notes',
+    'note',
+    'reason',
+    'phone',
+  };
+
+  bool get _hasAmount => spec.tileAmount(const {}) != null;
+
+  List<_Column> get _columns {
+    final cols = <_Column>[
+      _Column('title', _titleLabels[spec.collection] ?? 'البيان', flex: 3),
+    ];
+    var added = 0;
+    for (final f in spec.fields) {
+      if (added >= 4) break;
+      if (f.type == FieldType.textarea) continue;
+      if (_skipFields.contains(f.key)) continue;
+      // نوع الإضافي جزء من العنوان أصلاً.
+      if (spec.collection == 'extras' && f.key == 'type') continue;
+      cols.add(
+        _Column(
+          f.key,
+          f.label.replaceAll(' *', ''),
+          flex: f.type == FieldType.date ? 2 : 2,
+          numeric: f.type == FieldType.number,
+          endAlign: f.type == FieldType.number,
+          field: f,
+        ),
+      );
+      added++;
+    }
+    if (_hasAmount) {
+      cols.add(
+        const _Column(
+          'amount',
+          'المبلغ',
+          flex: 2,
+          numeric: true,
+          endAlign: true,
+        ),
+      );
+    }
+    return cols;
+  }
+
+  String _cellValue(_Column col, Rec r) {
+    if (col.key == 'title') return spec.tileTitle(store, r);
+    if (col.key == 'amount') {
+      final v = spec.tileAmount(r);
+      return v == null ? '—' : store.money(v);
+    }
+    final f = col.field!;
+    switch (f.type) {
+      case FieldType.worker:
+        return store.workerName(
+          r[f.key] is num ? (r[f.key] as num).toInt() : null,
+        );
+      case FieldType.project:
+        return store.projectName(
+          r[f.key] is num ? (r[f.key] as num).toInt() : null,
+        );
+      case FieldType.check:
+        final check = store.byId(
+          'checks',
+          r[f.key] is num ? (r[f.key] as num).toInt() : null,
+        );
+        return check == null ? '—' : 'شيك ${strOf(check, 'number')}';
+      case FieldType.custodian:
+        return custodianLabel(
+          strOf(r, f.key),
+          f.nameKey == null ? null : strOf(r, f.nameKey!),
+        );
+      case FieldType.paidFrom:
+        return strOf(r, f.key) == 'vodafone' ? 'فودافون كاش' : 'الجيب';
+      case FieldType.boolean:
+        if (f.key == 'active') return boolOf(r, f.key) ? 'نشط' : 'غير نشط';
+        return boolOf(r, f.key) ? 'نعم' : 'لا';
+      case FieldType.number:
+        final v = numOf(r, f.key);
+        final k = f.key.toLowerCase();
+        if (k.contains('amount') || k.contains('rate') || k.contains('fee')) {
+          return store.money(v);
+        }
+        return store.number(v, decimals: v % 1 == 0 ? 0 : 2);
+      case FieldType.select:
+        return _selectLabel(strOf(r, f.key));
+      case FieldType.date:
+      case FieldType.text:
+      case FieldType.textarea:
+        final v = strOf(r, f.key).trim();
+        return v.isEmpty ? '—' : v;
+    }
+  }
+
+  String _selectLabel(String v) => switch (v) {
+    'half_day' => 'نص يوم',
+    'day' => 'يوم كامل',
+    'quarter_day' => 'ربع يوم',
+    'money' => 'فلوس',
+    'days' => 'يوميات',
+    'note' => 'ملحوظة',
+    'transfer' => 'تحويل',
+    'pocket_withdrawal' => 'سحب جيب',
+    'workers' => 'العمال',
+    'self' => 'بنفسي',
+    '' => '—',
+    _ => v,
+  };
+
+  // ── الفلاتر السريعة ──
+
+  List<(String, String)> get _filterOptions {
+    switch (spec.collection) {
+      case 'advances':
+      case 'deductions':
+        return const [
+          ('all', 'الكل'),
+          ('open', 'المفتوحة'),
+          ('settled', 'المتسوية'),
+        ];
+      case 'checks':
+        return const [
+          ('all', 'الكل'),
+          ('معلق', 'معلقة'),
+          ('اتصرف', 'اتصرفت'),
+          ('مرتجع', 'مرتجعة'),
+        ];
+      case 'workers':
+      case 'projects':
+        return const [
+          ('all', 'الكل'),
+          ('active', 'النشطة'),
+          ('inactive', 'غير النشطة'),
+        ];
+      case 'expenses':
+        final cats = <String>{
+          for (final r in store.list('expenses')) strOf(r, 'category'),
+        }.where((c) => c.isNotEmpty).take(7);
+        return [('all', 'الكل'), for (final c in cats) (c, c)];
+      case 'incomingPayments':
+        final types = <String>{
+          for (final r in store.list('incomingPayments'))
+            strOf(r, 'sourceType'),
+        }.where((c) => c.isNotEmpty).take(6);
+        return [('all', 'الكل'), for (final c in types) (c, c)];
+      default:
+        return const [];
+    }
+  }
+
+  bool _passesFilter(Rec r) {
+    if (_filter == 'all') return true;
+    switch (spec.collection) {
+      case 'advances':
+      case 'deductions':
+        return _filter == 'open'
+            ? r['settlementId'] == null
+            : r['settlementId'] != null;
+      case 'checks':
+        return strOf(r, 'status') == _filter;
+      case 'workers':
+      case 'projects':
+        return _filter == 'active' ? boolOf(r, 'active') : !boolOf(r, 'active');
+      case 'expenses':
+        return strOf(r, 'category') == _filter;
+      case 'incomingPayments':
+        return strOf(r, 'sourceType') == _filter;
+      default:
+        return true;
+    }
+  }
+
+  // ── البيانات والفرز ──
+
+  String get _effectiveSortKey {
+    if (_sortKey != null) return _sortKey!;
+    // الافتراضي: الأحدث أولاً لو فيه عمود تاريخ، وإلا بالعنوان.
+    for (final c in _columns) {
+      if (c.field?.type == FieldType.date) return c.key;
+    }
+    return 'title';
+  }
+
+  bool get _effectiveSortAsc =>
+      _sortKey == null ? _effectiveSortKey == 'title' : _sortAsc;
+
   List<Rec> get _items {
-    var items = [...store.list(spec.collection)];
+    var items = store.list(spec.collection).where(_passesFilter).toList();
     if (_query.isNotEmpty) {
       items = items
           .where(
@@ -578,33 +849,39 @@ class _AdaptiveEntityListPageState extends State<AdaptiveEntityListPage> {
           )
           .toList();
     }
-    int byDate(Rec a, Rec b) {
-      final c = strOf(a, 'date').compareTo(strOf(b, 'date'));
-      return c != 0 ? c : intOf(a, 'id').compareTo(intOf(b, 'id'));
+    final key = _effectiveSortKey;
+    final col = _columns.where((c) => c.key == key).firstOrNull;
+    int compare(Rec a, Rec b) {
+      int c;
+      if (key == 'amount') {
+        c = (spec.tileAmount(a) ?? 0).compareTo(spec.tileAmount(b) ?? 0);
+      } else if (col?.numeric ?? false) {
+        c = numOf(a, key).compareTo(numOf(b, key));
+      } else if (col?.field?.type == FieldType.date) {
+        c = strOf(a, key).compareTo(strOf(b, key));
+      } else if (key == 'title') {
+        c = spec.tileTitle(store, a).compareTo(spec.tileTitle(store, b));
+      } else {
+        c = _cellValue(col!, a).compareTo(_cellValue(col, b));
+      }
+      if (c == 0) c = intOf(a, 'id').compareTo(intOf(b, 'id'));
+      return _effectiveSortAsc ? c : -c;
     }
 
-    switch (_sort) {
-      case 'dateAsc':
-        items.sort(byDate);
-      case 'amountDesc':
-        items.sort(
-          (a, b) =>
-              (spec.tileAmount(b) ?? 0).compareTo(spec.tileAmount(a) ?? 0),
-        );
-      case 'amountAsc':
-        items.sort(
-          (a, b) =>
-              (spec.tileAmount(a) ?? 0).compareTo(spec.tileAmount(b) ?? 0),
-        );
-      case 'title':
-        items.sort(
-          (a, b) =>
-              spec.tileTitle(store, a).compareTo(spec.tileTitle(store, b)),
-        );
-      default:
-        items.sort((a, b) => byDate(b, a));
-    }
+    items.sort(compare);
     return items;
+  }
+
+  void _toggleSort(String key) {
+    setState(() {
+      if (_effectiveSortKey == key) {
+        _sortKey = key;
+        _sortAsc = !_effectiveSortAsc;
+      } else {
+        _sortKey = key;
+        _sortAsc = key == 'title';
+      }
+    });
   }
 
   void _select(List<Rec> items, int index, {bool scroll = true}) {
@@ -612,15 +889,30 @@ class _AdaptiveEntityListPageState extends State<AdaptiveEntityListPage> {
     final i = index.clamp(0, items.length - 1);
     setState(() => _selectedId = intOf(items[i], 'id'));
     if (scroll && _scroll.hasClients) {
-      final target = (i * (_rowHeight + 8) - 120).clamp(
-        0.0,
-        _scroll.position.maxScrollExtent,
-      );
-      _scroll.animateTo(
-        target,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOut,
-      );
+      final top = i * _rowHeight;
+      final viewTop = _scroll.offset;
+      final viewBottom = viewTop + _scroll.position.viewportDimension;
+      double? target;
+      if (top < viewTop) {
+        target = top;
+      } else if (top + _rowHeight > viewBottom) {
+        target = top + _rowHeight - _scroll.position.viewportDimension;
+      }
+      if (target != null) {
+        _scroll.animateTo(
+          target.clamp(0.0, _scroll.position.maxScrollExtent),
+          duration: const Duration(milliseconds: 130),
+          curve: Curves.easeOut,
+        );
+      }
+    }
+  }
+
+  void _openRecord(Rec r) {
+    if (widget.onOpenRecord != null) {
+      widget.onOpenRecord!(spec.collection, r);
+    } else {
+      openRecordDetail(context, store, spec.collection, r);
     }
   }
 
@@ -631,11 +923,7 @@ class _AdaptiveEntityListPageState extends State<AdaptiveEntityListPage> {
     );
   }
 
-  Future<void> _contextMenu(
-    BuildContext context,
-    Rec r,
-    Offset position,
-  ) async {
+  Future<void> _contextMenu(Rec r, Offset position) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
     final action = await showMenu<String>(
       context: context,
@@ -646,27 +934,39 @@ class _AdaptiveEntityListPageState extends State<AdaptiveEntityListPage> {
       items: [
         const PopupMenuItem(
           value: 'open',
-          child: ListTile(
-            leading: Icon(Icons.open_in_new_outlined),
-            title: Text('فتح التفاصيل كاملة'),
+          height: 36,
+          child: Row(
+            children: [
+              Icon(Icons.open_in_new_outlined, size: 17),
+              SizedBox(width: 9),
+              Text('فتح التفاصيل كاملة'),
+            ],
           ),
         ),
         const PopupMenuItem(
           value: 'edit',
-          child: ListTile(
-            leading: Icon(Icons.edit_outlined),
-            title: Text('تعديل'),
+          height: 36,
+          child: Row(
+            children: [
+              Icon(Icons.edit_outlined, size: 17),
+              SizedBox(width: 9),
+              Text('تعديل'),
+            ],
           ),
         ),
         PopupMenuItem(
           value: 'export',
-          child: ListTile(
-            leading: const Icon(Icons.table_chart_outlined),
-            title: Text(
-              spec.collection == 'workers'
-                  ? 'تصدير كشف الحضور Excel'
-                  : 'تصدير السجل Excel',
-            ),
+          height: 36,
+          child: Row(
+            children: [
+              const Icon(Icons.table_chart_outlined, size: 17),
+              const SizedBox(width: 9),
+              Text(
+                spec.collection == 'workers'
+                    ? 'تصدير كشف الحضور Excel'
+                    : 'تصدير السجل Excel',
+              ),
+            ],
           ),
         ),
         // لا يوجد حذف هنا ولا في أي مكان — قرار إنتاج.
@@ -675,15 +975,9 @@ class _AdaptiveEntityListPageState extends State<AdaptiveEntityListPage> {
     if (!mounted || action == null) return;
     switch (action) {
       case 'open':
-        openRecordDetail(this.context, store, spec.collection, r);
+        _openRecord(r);
       case 'edit':
-        Navigator.push(
-          this.context,
-          MaterialPageRoute(
-            builder: (_) =>
-                EntityFormPage(store: store, spec: spec, existing: r),
-          ),
-        );
+        await openEntityForm(context, store, spec, existing: r);
       case 'export':
         if (spec.collection == 'workers') {
           final att = store
@@ -702,392 +996,540 @@ class _AdaptiveEntityListPageState extends State<AdaptiveEntityListPage> {
 
   @override
   Widget build(BuildContext context) {
-    // ضيق: السلوك الحالي حرفياً.
-    if (MediaQuery.sizeOf(context).width < 1000) {
+    // ضيق وغير مدمج: السلوك الحالي حرفياً.
+    if (!widget.embedded && MediaQuery.sizeOf(context).width < 1000) {
       return EntityListPage(store: store, spec: spec, header: widget.header);
     }
-    return AnimatedBuilder(
+    final body = AnimatedBuilder(
       animation: store,
-      builder: (context, _) {
-        final items = _items;
-        final selected = items
-            .where((r) => intOf(r, 'id') == _selectedId)
-            .firstOrNull;
-        final checkedRecords = items
-            .where((r) => _checked.contains(intOf(r, 'id')))
-            .toList();
-        final checkedTotal = checkedRecords.fold<double>(
-          0,
-          (s, r) => s + (spec.tileAmount(r)?.toDouble() ?? 0),
-        );
-        final total = items.fold<double>(
-          0,
-          (s, r) => s + (spec.tileAmount(r)?.toDouble() ?? 0),
-        );
-        final allChecked =
-            items.isNotEmpty && checkedRecords.length == items.length;
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) => _workspace(context, constraints),
+      ),
+    );
+    if (widget.embedded) return body;
+    return Scaffold(
+      appBar: AppBar(title: Text(spec.title)),
+      body: body,
+    );
+  }
 
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(spec.title),
-            actions: [
-              IconButton(
-                tooltip: 'تصدير القسم كله Excel',
-                icon: const Icon(Icons.table_chart_outlined),
-                onPressed: () => _exportRecords(items, 'الكل'),
-              ),
-              Padding(
-                padding: const EdgeInsetsDirectional.only(end: 12),
-                child: FilledButton.icon(
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => EntityFormPage(store: store, spec: spec),
-                    ),
-                  ),
-                  icon: const Icon(Icons.add),
-                  label: Text(spec.addTitle),
+  Widget _workspace(BuildContext context, BoxConstraints constraints) {
+    final items = _items;
+    final selected = items
+        .where((r) => intOf(r, 'id') == _selectedId)
+        .firstOrNull;
+    final checkedRecords = items
+        .where((r) => _checked.contains(intOf(r, 'id')))
+        .toList();
+    final checkedTotal = checkedRecords.fold<double>(
+      0,
+      (s, r) => s + (spec.tileAmount(r)?.toDouble() ?? 0),
+    );
+    final total = items.fold<double>(
+      0,
+      (s, r) => s + (spec.tileAmount(r)?.toDouble() ?? 0),
+    );
+    final showInspector = _inspector && constraints.maxWidth >= 1150;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Focus(
+            focusNode: _focusNode,
+            autofocus: true,
+            onKeyEvent: (node, event) => _onKey(event, items, selected),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.header != null) widget.header!,
+                _toolbar(context, items),
+                Expanded(child: _table(context, items)),
+                _totalsFooter(
+                  context,
+                  items,
+                  total,
+                  checkedRecords,
+                  checkedTotal,
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          body: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // ── القائمة ──
-              SizedBox(
-                width: 460,
-                child: Focus(
-                  focusNode: _focusNode,
-                  autofocus: true,
-                  onKeyEvent: (node, event) {
-                    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-                    final idx = items.indexWhere(
-                      (r) => intOf(r, 'id') == _selectedId,
-                    );
-                    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                      _select(items, idx < 0 ? 0 : idx + 1);
-                      return KeyEventResult.handled;
-                    }
-                    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                      _select(items, idx < 0 ? 0 : idx - 1);
-                      return KeyEventResult.handled;
-                    }
-                    if (event.logicalKey == LogicalKeyboardKey.enter &&
-                        selected != null) {
-                      openRecordDetail(
-                        context,
-                        store,
-                        spec.collection,
-                        selected,
-                      );
-                      return KeyEventResult.handled;
-                    }
-                    return KeyEventResult.ignored;
-                  },
-                  child: Column(
-                    children: [
+        ),
+        if (showInspector) ...[
+          VerticalDivider(width: 1, color: DortmunColors.fluentBorder(dark)),
+          SizedBox(width: 350, child: _inspectorPanel(context, selected)),
+        ],
+      ],
+    );
+  }
+
+  KeyEventResult _onKey(KeyEvent event, List<Rec> items, Rec? selected) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final idx = items.indexWhere((r) => intOf(r, 'id') == _selectedId);
+    final pressed = HardwareKeyboard.instance.logicalKeysPressed;
+    final ctrl =
+        pressed.contains(LogicalKeyboardKey.controlLeft) ||
+        pressed.contains(LogicalKeyboardKey.controlRight);
+    if (ctrl && event.logicalKey == LogicalKeyboardKey.keyA) {
+      setState(() => _checked.addAll(items.map((r) => intOf(r, 'id'))));
+      return KeyEventResult.handled;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowDown:
+        _select(items, idx < 0 ? 0 : idx + 1);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.arrowUp:
+        _select(items, idx < 0 ? 0 : idx - 1);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.pageDown:
+        _select(items, idx < 0 ? 0 : idx + 10);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.pageUp:
+        _select(items, idx < 0 ? 0 : idx - 10);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.home:
+        _select(items, 0);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.end:
+        _select(items, items.length - 1);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.enter:
+        if (selected != null) {
+          _openRecord(selected);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      case LogicalKeyboardKey.space:
+        if (selected != null) {
+          final id = intOf(selected, 'id');
+          setState(() {
+            if (_checked.contains(id)) {
+              _checked.remove(id);
+            } else {
+              _checked.add(id);
+            }
+          });
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      default:
+        return KeyEventResult.ignored;
+    }
+  }
+
+  Widget _toolbar(BuildContext context, List<Rec> items) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final filters = _filterOptions;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: DortmunColors.fluentBorder(dark)),
+        ),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 250,
+            child: TextField(
+              decoration: const InputDecoration(
+                hintText: 'ابحث في القائمة…',
+                prefixIcon: Icon(Icons.search, size: 17),
+                isDense: true,
+              ),
+              onChanged: (v) => setState(() => _query = v.trim()),
+            ),
+          ),
+          if (filters.isNotEmpty) ...[
+            const SizedBox(width: 10),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final (value, label) in filters)
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                        child: Column(
-                          children: [
-                            if (widget.header != null) widget.header!,
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    decoration: const InputDecoration(
-                                      hintText:
-                                          'ابحث… (أسهم للتنقل، Enter للتفاصيل)',
-                                      prefixIcon: Icon(Icons.search),
-                                      isDense: true,
-                                    ),
-                                    onChanged: (v) =>
-                                        setState(() => _query = v.trim()),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                PopupMenuButton<String>(
-                                  tooltip: 'الترتيب',
-                                  icon: const Icon(Icons.sort_outlined),
-                                  initialValue: _sort,
-                                  onSelected: (v) => setState(() => _sort = v),
-                                  itemBuilder: (_) => const [
-                                    PopupMenuItem(
-                                      value: 'dateDesc',
-                                      child: Text('الأحدث أولاً'),
-                                    ),
-                                    PopupMenuItem(
-                                      value: 'dateAsc',
-                                      child: Text('الأقدم أولاً'),
-                                    ),
-                                    PopupMenuItem(
-                                      value: 'amountDesc',
-                                      child: Text('المبلغ: الأكبر أولاً'),
-                                    ),
-                                    PopupMenuItem(
-                                      value: 'amountAsc',
-                                      child: Text('المبلغ: الأصغر أولاً'),
-                                    ),
-                                    PopupMenuItem(
-                                      value: 'title',
-                                      child: Text('بالاسم'),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                Checkbox(
-                                  tristate: true,
-                                  value: allChecked
-                                      ? true
-                                      : (checkedRecords.isEmpty ? false : null),
-                                  onChanged: (v) => setState(() {
-                                    if (v == true) {
-                                      _checked.addAll(
-                                        items.map((r) => intOf(r, 'id')),
-                                      );
-                                    } else {
-                                      _checked.removeAll(
-                                        items.map((r) => intOf(r, 'id')),
-                                      );
-                                    }
-                                  }),
-                                ),
-                                const Text(
-                                  'تحديد الكل',
-                                  style: TextStyle(fontWeight: FontWeight.w700),
-                                ),
-                                const Spacer(),
-                                Text(
-                                  '${store.number(items.length)} سجل · ${store.money(total)}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
+                        padding: const EdgeInsetsDirectional.only(end: 5),
+                        child: ChoiceChip(
+                          label: Text(label),
+                          selected: _filter == value,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          onSelected: (_) => setState(() => _filter = value),
                         ),
                       ),
-                      if (checkedRecords.isNotEmpty)
-                        Container(
-                          margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: DortmunColors.blue.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: DortmunColors.blue.withValues(alpha: 0.35),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  'محدد ${store.number(checkedRecords.length)} · المجموع ${store.money(checkedTotal)}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ),
-                              FilledButton.tonalIcon(
-                                onPressed: () =>
-                                    _exportRecords(checkedRecords, 'المحدد'),
-                                icon: const Icon(
-                                  Icons.download_outlined,
-                                  size: 18,
-                                ),
-                                label: const Text('تصدير المحدد Excel'),
-                              ),
-                              IconButton(
-                                tooltip: 'إلغاء التحديد',
-                                icon: const Icon(Icons.close),
-                                onPressed: () => setState(_checked.clear),
-                              ),
-                            ],
-                          ),
-                        ),
-                      Expanded(
-                        child: items.isEmpty
-                            ? const Padding(
-                                padding: EdgeInsets.all(16),
-                                child: EmptyState(
-                                  'لا توجد سجلات بعد — ابدأ بالإضافة من الزر فوق',
-                                ),
-                              )
-                            : ListView.builder(
-                                controller: _scroll,
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  4,
-                                  16,
-                                  24,
-                                ),
-                                itemCount: items.length,
-                                itemBuilder: (context, i) {
-                                  final r = items[i];
-                                  final id = intOf(r, 'id');
-                                  final isSelected = id == _selectedId;
-                                  return Padding(
-                                    padding: const EdgeInsets.only(bottom: 8),
-                                    child: GestureDetector(
-                                      onSecondaryTapDown: (d) {
-                                        _select(items, i, scroll: false);
-                                        _contextMenu(
-                                          context,
-                                          r,
-                                          d.globalPosition,
-                                        );
-                                      },
-                                      child: Card(
-                                        margin: EdgeInsets.zero,
-                                        color: isSelected
-                                            ? DortmunColors.blue.withValues(
-                                                alpha: 0.12,
-                                              )
-                                            : null,
-                                        shape: isSelected
-                                            ? RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(20),
-                                                side: BorderSide(
-                                                  color: DortmunColors.blue
-                                                      .withValues(alpha: 0.6),
-                                                  width: 1.6,
-                                                ),
-                                              )
-                                            : null,
-                                        child: InkWell(
-                                          borderRadius: BorderRadius.circular(
-                                            20,
-                                          ),
-                                          hoverColor: DortmunColors.blue
-                                              .withValues(alpha: 0.06),
-                                          onTap: () {
-                                            _focusNode.requestFocus();
-                                            _select(items, i, scroll: false);
-                                          },
-                                          onDoubleTap: () => openRecordDetail(
-                                            context,
-                                            store,
-                                            spec.collection,
-                                            r,
-                                          ),
-                                          child: SizedBox(
-                                            height: _rowHeight,
-                                            child: Row(
-                                              children: [
-                                                Checkbox(
-                                                  value: _checked.contains(id),
-                                                  onChanged: (v) =>
-                                                      setState(() {
-                                                        if (v == true) {
-                                                          _checked.add(id);
-                                                        } else {
-                                                          _checked.remove(id);
-                                                        }
-                                                      }),
-                                                ),
-                                                CircleAvatar(
-                                                  child: Icon(
-                                                    spec.icon,
-                                                    size: 20,
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 12),
-                                                Expanded(
-                                                  child: Column(
-                                                    mainAxisAlignment:
-                                                        MainAxisAlignment
-                                                            .center,
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
-                                                    children: [
-                                                      Text(
-                                                        spec.tileTitle(
-                                                          store,
-                                                          r,
-                                                        ),
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow
-                                                            .ellipsis,
-                                                        style: const TextStyle(
-                                                          fontWeight:
-                                                              FontWeight.w800,
-                                                        ),
-                                                      ),
-                                                      Text(
-                                                        spec.tileSubtitle(
-                                                          store,
-                                                          r,
-                                                        ),
-                                                        maxLines: _compact
-                                                            ? 1
-                                                            : 2,
-                                                        overflow: TextOverflow
-                                                            .ellipsis,
-                                                        style: TextStyle(
-                                                          fontSize: 12.5,
-                                                          color: Theme.of(context)
-                                                              .colorScheme
-                                                              .onSurfaceVariant,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                                if (spec.tileAmount(r) != null)
-                                                  Padding(
-                                                    padding:
-                                                        const EdgeInsetsDirectional.only(
-                                                          end: 14,
-                                                        ),
-                                                    child: MoneyText(
-                                                      store,
-                                                      spec.tileAmount(r)!,
-                                                    ),
-                                                  ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                      ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
-              const VerticalDivider(width: 1),
-              // ── التفاصيل ──
+            ),
+          ] else
+            const Spacer(),
+          const SizedBox(width: 8),
+          CompactButton(
+            icon: Icons.table_chart_outlined,
+            label: 'تصدير',
+            tooltip: 'تصدير المعروض Excel',
+            onPressed: () => _exportRecords(items, 'المعروض'),
+          ),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: _inspector ? 'إخفاء مفتش التفاصيل' : 'إظهار مفتش التفاصيل',
+            child: IconButton(
+              icon: Icon(
+                _inspector ? Icons.view_sidebar : Icons.view_sidebar_outlined,
+                size: 19,
+              ),
+              onPressed: () => setState(() => _inspector = !_inspector),
+            ),
+          ),
+          const SizedBox(width: 6),
+          FilledButton.icon(
+            onPressed: () => openEntityForm(context, store, spec),
+            icon: const Icon(Icons.add, size: 17),
+            label: Text(spec.addTitle),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _table(BuildContext context, List<Rec> items) {
+    final columns = _columns;
+    final allChecked =
+        items.isNotEmpty &&
+        items.every((r) => _checked.contains(intOf(r, 'id')));
+    final someChecked = items.any((r) => _checked.contains(intOf(r, 'id')));
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tableWidth = constraints.maxWidth < 720
+            ? 720.0
+            : constraints.maxWidth;
+        final table = SizedBox(
+          width: tableWidth,
+          child: Column(
+            children: [
+              _headerRow(context, columns, items, allChecked, someChecked),
               Expanded(
-                child: selected == null
+                child: items.isEmpty
                     ? const Center(
                         child: Padding(
-                          padding: EdgeInsets.all(32),
+                          padding: EdgeInsets.all(20),
                           child: EmptyState(
-                            'اختار سجل من القائمة عشان تفاصيله تظهر هنا — أو تنقّل بالأسهم',
-                            icon: Icons.touch_app_outlined,
+                            'لا توجد سجلات مطابقة — غيّر البحث أو الفلتر، أو أضف من الزر فوق',
                           ),
                         ),
                       )
-                    : detailBodyFor(store, spec.collection, selected),
+                    : ListView.builder(
+                        controller: _scroll,
+                        itemExtent: _rowHeight,
+                        itemCount: items.length,
+                        itemBuilder: (context, i) =>
+                            _row(context, columns, items, i),
+                      ),
               ),
             ],
           ),
         );
+        if (constraints.maxWidth >= 720) return table;
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: table,
+        );
       },
+    );
+  }
+
+  Widget _headerRow(
+    BuildContext context,
+    List<_Column> columns,
+    List<Rec> items,
+    bool allChecked,
+    bool someChecked,
+  ) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final sortKey = _effectiveSortKey;
+    final asc = _effectiveSortAsc;
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: dark
+            ? Colors.white.withValues(alpha: 0.04)
+            : Colors.black.withValues(alpha: 0.03),
+        border: Border(
+          bottom: BorderSide(color: DortmunColors.fluentBorder(dark)),
+        ),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 34,
+            child: Checkbox(
+              tristate: true,
+              value: allChecked ? true : (someChecked ? null : false),
+              onChanged: (v) => setState(() {
+                if (v == true) {
+                  _checked.addAll(items.map((r) => intOf(r, 'id')));
+                } else {
+                  _checked.removeAll(items.map((r) => intOf(r, 'id')));
+                }
+              }),
+            ),
+          ),
+          for (final col in columns)
+            Expanded(
+              flex: col.flex,
+              child: InkWell(
+                onTap: () => _toggleSort(col.key),
+                hoverColor: DortmunColors.hoverOverlay(dark),
+                child: Row(
+                  mainAxisAlignment: col.endAlign
+                      ? MainAxisAlignment.end
+                      : MainAxisAlignment.start,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        col.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w900,
+                          color: sortKey == col.key
+                              ? DortmunColors.accent(dark)
+                              : Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    if (sortKey == col.key)
+                      Icon(
+                        asc ? Icons.arrow_upward : Icons.arrow_downward,
+                        size: 13,
+                        color: DortmunColors.accent(dark),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(
+    BuildContext context,
+    List<_Column> columns,
+    List<Rec> items,
+    int i,
+  ) {
+    final r = items[i];
+    final id = intOf(r, 'id');
+    final isSelected = id == _selectedId;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return GestureDetector(
+      onSecondaryTapDown: (d) {
+        _select(items, i, scroll: false);
+        _contextMenu(r, d.globalPosition);
+      },
+      child: InkWell(
+        onTap: () {
+          _focusNode.requestFocus();
+          _select(items, i, scroll: false);
+        },
+        onDoubleTap: () => _openRecord(r),
+        hoverColor: DortmunColors.hoverOverlay(dark),
+        child: Container(
+          height: _rowHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? DortmunColors.selection(dark)
+                : i.isOdd
+                ? (dark
+                      ? Colors.white.withValues(alpha: 0.025)
+                      : Colors.black.withValues(alpha: 0.018))
+                : Colors.transparent,
+            border: Border(
+              bottom: BorderSide(color: DortmunColors.fluentBorder(dark)),
+              right: BorderSide(
+                color: isSelected
+                    ? DortmunColors.accent(dark)
+                    : Colors.transparent,
+                width: 2.5,
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 34,
+                child: Checkbox(
+                  value: _checked.contains(id),
+                  onChanged: (v) => setState(() {
+                    if (v == true) {
+                      _checked.add(id);
+                    } else {
+                      _checked.remove(id);
+                    }
+                  }),
+                ),
+              ),
+              for (final col in columns)
+                Expanded(
+                  flex: col.flex,
+                  child: TableCellText(
+                    _cellValue(col, r),
+                    bold: col.key == 'title' || col.key == 'amount',
+                    muted: col.key != 'title' && col.key != 'amount',
+                    align: col.endAlign ? TextAlign.end : TextAlign.start,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _totalsFooter(
+    BuildContext context,
+    List<Rec> items,
+    double total,
+    List<Rec> checkedRecords,
+    double checkedTotal,
+  ) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: DortmunColors.acrylic(dark),
+        border: Border(
+          top: BorderSide(color: DortmunColors.fluentBorder(dark)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Text(
+            'المعروض ${store.number(items.length)} سجل',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+          ),
+          if (_hasAmount) ...[
+            const SizedBox(width: 14),
+            Text(
+              'المجموع ${store.money(total)}',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900),
+            ),
+          ],
+          if (checkedRecords.isNotEmpty) ...[
+            const SizedBox(width: 14),
+            Text(
+              'المحدد ${store.number(checkedRecords.length)}'
+              '${_hasAmount ? ' · مجموعهم ${store.money(checkedTotal)}' : ''}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+                color: DortmunColors.accent(dark),
+              ),
+            ),
+            const SizedBox(width: 8),
+            CompactButton(
+              icon: Icons.download_outlined,
+              label: 'تصدير المحدد',
+              onPressed: () => _exportRecords(checkedRecords, 'المحدد'),
+            ),
+            IconButton(
+              tooltip: 'إلغاء التحديد',
+              icon: const Icon(Icons.close, size: 16),
+              onPressed: () => setState(_checked.clear),
+            ),
+          ],
+          const Spacer(),
+          Flexible(
+            child: Text(
+              'دبل كليك أو Enter للتفاصيل · الأسهم للتنقل · مسافة للتحديد · Ctrl+A للكل',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: muted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _inspectorPanel(BuildContext context, Rec? selected) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: DortmunColors.acrylic(dark),
+            border: Border(
+              bottom: BorderSide(color: DortmunColors.fluentBorder(dark)),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(spec.icon, size: 16, color: DortmunColors.amberDark),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  selected == null
+                      ? 'مفتش التفاصيل'
+                      : spec.tileTitle(store, selected),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              if (selected != null) ...[
+                IconButton(
+                  tooltip: 'تعديل',
+                  icon: const Icon(Icons.edit_outlined, size: 17),
+                  onPressed: () =>
+                      openEntityForm(context, store, spec, existing: selected),
+                ),
+                IconButton(
+                  tooltip: 'فتح التفاصيل كاملة',
+                  icon: const Icon(Icons.open_in_new_outlined, size: 17),
+                  onPressed: () => _openRecord(selected),
+                ),
+              ],
+              IconButton(
+                tooltip: 'إخفاء المفتش',
+                icon: const Icon(Icons.close, size: 17),
+                onPressed: () => setState(() => _inspector = false),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: selected == null
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(20),
+                    child: EmptyState(
+                      'اختار سجل من الجدول عشان ملخصه يظهر هنا — أو تنقّل بالأسهم',
+                      icon: Icons.touch_app_outlined,
+                    ),
+                  ),
+                )
+              : detailBodyFor(store, spec.collection, selected),
+        ),
+      ],
     );
   }
 }
