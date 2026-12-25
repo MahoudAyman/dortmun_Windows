@@ -60,6 +60,8 @@ class AppStore extends ChangeNotifier {
 
   // تفضيلات محلية
   String themeMode = 'system'; // system | light | dark
+  String density = 'comfortable'; // comfortable | compact (سطح المكتب)
+  String startupPage = 'dashboard'; // route key لصفحة البداية
   bool notifEnabled = true;
   bool notifDailyReminder = true;
   int notifReminderHour = 8;
@@ -112,6 +114,8 @@ class AppStore extends ChangeNotifier {
     await prefs.setString('device_first_login', _firstLoginAt);
     _opsCount = prefs.getInt('device_ops') ?? 0;
     themeMode = prefs.getString('theme_mode') ?? 'system';
+    density = prefs.getString('density') ?? 'comfortable';
+    startupPage = prefs.getString('startup_page') ?? 'dashboard';
     notifEnabled = prefs.getBool('notif_enabled') ?? true;
     notifDailyReminder = prefs.getBool('notif_daily') ?? true;
     notifReminderHour = prefs.getInt('notif_hour') ?? 8;
@@ -178,6 +182,8 @@ class AppStore extends ChangeNotifier {
   Future<void> savePrefs() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('theme_mode', themeMode);
+    await prefs.setString('density', density);
+    await prefs.setString('startup_page', startupPage);
     await prefs.setBool('notif_enabled', notifEnabled);
     await prefs.setBool('notif_daily', notifDailyReminder);
     await prefs.setInt('notif_hour', notifReminderHour);

@@ -17,5 +17,5 @@ class AppConfig {
       'https://dortmun.gqikdubrjntorldfieo36.workers.dev';
 
   static const appName = 'دورتمون للمقاولات';
-  static const appVersion = '2.1.0';
+  static const appVersion = '2.2.0';
 }

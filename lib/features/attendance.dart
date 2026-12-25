@@ -416,7 +416,7 @@ class CustodiansPage extends StatelessWidget {
               context,
               MaterialPageRoute(
                 builder: (_) =>
-                    EntityListPage(store: store, spec: transfersSpec()),
+                    AdaptiveEntityListPage(store: store, spec: transfersSpec()),
               ),
             ),
             icon: const Icon(Icons.swap_horiz),
